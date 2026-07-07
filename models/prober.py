@@ -24,8 +24,8 @@ class PhysicsProber(nn.Module):
 
     def forward(self, z):
         residuals = self.network(z)
-        # Bound residuals to prevent integration blowup
-        residuals = torch.tanh(residuals) * 2.0
+        # Very tight bounds for stable DKI integration
+        residuals = torch.tanh(residuals) * 0.5
         delta_acc_trans = residuals[..., :3]
         delta_acc_rot = residuals[..., 3:6]
         return delta_acc_trans, delta_acc_rot
