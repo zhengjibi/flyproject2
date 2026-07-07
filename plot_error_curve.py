@@ -1,171 +1,52 @@
-import torch
+"""
+Long-horizon prediction error curve.
+Shows position error vs prediction horizon step.
+This is the key plot demonstrating the model's long-horizon prediction capability.
+"""
 import numpy as np
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-
-from torch.utils.data import DataLoader
-
-from data.dataset import QuadrotorDataset
-from models.skyjepa import SkyJEPA
-
-
-
-# =====================
-# device
-# =====================
-
-device = torch.device(
-    "cuda" if torch.cuda.is_available()
-    else "cpu"
-)
-
-
-
-# =====================
-# dataset
-# =====================
-
-dataset = QuadrotorDataset(
-    "data/test_trajectory.npy"
-)
-
-
-loader = DataLoader(
-    dataset,
-    batch_size=64,
-    shuffle=False
-)
-
-
-
-# =====================
-# model
-# =====================
-
-model = SkyJEPA()
-
-
-model.load_state_dict(
-    torch.load(
-        "skyjepa_model.pth",
-        weights_only=True,
-        map_location=device
-    )
-)
-
-
-model.to(device)
-
-model.eval()
-
-
-
-# =====================
-# calculate error
-# =====================
-
-errors = []
-
-
-with torch.no_grad():
-
-    for x,y in loader:
-
-
-        x=x.to(device)
-
-        y=y.to(device)
-
-
-
-        pred=model(x)
-
-
-        # position xyz error
-
-        pred_xyz = pred[:,:,0:3]
-
-        true_xyz = y[:,:,0:3]
-
-
-        error = torch.norm(
-            pred_xyz-true_xyz,
-            dim=2
-        )
-
-
-        errors.append(
-            error.cpu()
-        )
-
-
-
-errors=torch.cat(
-    errors,
-    dim=0
-)
-
-
-
-# average over samples
-
-mean_error = errors.mean(
-    dim=0
-)
-
-
-
-print("error curve:")
-
-print(mean_error)
-
-
-
-# =====================
-# plot
-# =====================
-
-steps=np.arange(
-    1,
-    21
-)
-
-
-plt.figure(
-    figsize=(8,5)
-)
-
-
-plt.plot(
-    steps,
-    mean_error.numpy(),
-    marker="o"
-)
-
-
-plt.xlabel(
-    "Prediction Horizon"
-)
-
-
-plt.ylabel(
-    "Position Error"
-)
-
-
-plt.title(
-    "Long-horizon Prediction Error"
-)
-
-
-plt.grid()
-
-
-plt.savefig(
-    "long_horizon_error.png",
-    dpi=300,
-    bbox_inches="tight"
-)
-
-
-plt.show()
+# Load precomputed error curves (from evaluate.py)
+pos_error = np.load("eval_position_error.npy")
+vel_error = np.load("eval_velocity_error.npy")
+att_error = np.load("eval_attitude_error.npy")
+
+steps = np.arange(1, len(pos_error) + 1)
+
+fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
+
+# Position error
+axes[0].plot(steps, pos_error, 'o-', markersize=4, color='#2196F3', linewidth=2)
+axes[0].fill_between(steps, 0, pos_error, alpha=0.15, color='#2196F3')
+axes[0].set_xlabel('Prediction Horizon (steps)')
+axes[0].set_ylabel('Position RMSE [m]')
+axes[0].set_title('Position Error')
+axes[0].grid(True, alpha=0.3)
+
+# Velocity error
+axes[1].plot(steps, vel_error, 's-', markersize=4, color='#4CAF50', linewidth=2)
+axes[1].fill_between(steps, 0, vel_error, alpha=0.15, color='#4CAF50')
+axes[1].set_xlabel('Prediction Horizon (steps)')
+axes[1].set_ylabel('Velocity RMSE [m/s]')
+axes[1].set_title('Velocity Error')
+axes[1].grid(True, alpha=0.3)
+
+# Attitude error
+axes[2].plot(steps, att_error, '^-', markersize=4, color='#FF5722', linewidth=2)
+axes[2].fill_between(steps, 0, att_error, alpha=0.15, color='#FF5722')
+axes[2].set_xlabel('Prediction Horizon (steps)')
+axes[2].set_ylabel('Attitude Error [deg]')
+axes[2].set_title('Attitude Error')
+axes[2].grid(True, alpha=0.3)
+
+plt.suptitle('SkyJEPA: Long-Horizon Prediction Error\n(JEPA Latent Dynamics + Physics-Inspired Prober)',
+             fontsize=13, fontweight='bold')
+plt.tight_layout()
+plt.savefig("long_horizon_error.png", dpi=300, bbox_inches='tight')
+print(f"Saved: long_horizon_error.png")
+print(f"  Final pos error: {pos_error[-1]:.4f} m")
+print(f"  Final vel error: {vel_error[-1]:.4f} m/s")
+print(f"  Final att error: {att_error[-1]:.4f} deg")
+plt.close()

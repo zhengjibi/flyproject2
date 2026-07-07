@@ -1,134 +1,37 @@
+"""Quick inference test for SkyJEPA."""
 import torch
-import matplotlib.pyplot as plt
-
+import numpy as np
 from data.dataset import QuadrotorDataset
 from models.skyjepa import SkyJEPA
 
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+state_mean = np.load("data/state_mean.npy")
+state_std = np.load("data/state_std.npy")
 
-# =====================
-# device
-# =====================
+dataset = QuadrotorDataset("data/test_trajectory.npy")
+state_full, action_full, future_state = dataset[0]
 
-device = torch.device(
-    "cuda" if torch.cuda.is_available()
-    else "cpu"
-)
-
-
-
-# =====================
-# 加载数据
-# =====================
-
-dataset = QuadrotorDataset(
-    "data/trajectory.npy"
-)
-
-
-
-# 随机选择一个样本
-
-x,y = dataset[100]
-
-
-# 增加batch维度
-
-x_input = x.unsqueeze(0).to(device)
-
-
-
-# =====================
-# 加载模型
-# =====================
-
-model = SkyJEPA()
-
-model.load_state_dict(
-    torch.load(
-        "skyjepa_model.pth",
-        map_location=device
-    )
-)
-
-
-model.to(device)
-
+model = SkyJEPA(use_physics_prober=False).to(device)
+model.load_state_dict(torch.load("skyjepa_model.pth", map_location=device,
+                                  weights_only=True))
 model.eval()
 
-
-
-# =====================
-# 预测
-# =====================
-
 with torch.no_grad():
+    sf_norm = (state_full - torch.tensor(state_mean)) / torch.tensor(state_std)
+    af_norm = action_full / 10.0
+    pred_norm = model(sf_norm.unsqueeze(0).to(device),
+                       af_norm.unsqueeze(0).to(device))
 
-    pred = model(
-        x_input
-    )
+pred_norm = pred_norm.cpu()[0]
+pred = pred_norm * torch.tensor(state_std) + torch.tensor(state_mean)
 
+print(f"Pred shape: {pred.shape}")
+print(f"Pos X range: [{pred[:,0].min():.2f}, {pred[:,0].max():.2f}]")
+print(f"Pos Y range: [{pred[:,1].min():.2f}, {pred[:,1].max():.2f}]")
+print(f"Pos Z range: [{pred[:,2].min():.2f}, {pred[:,2].max():.2f}]")
 
-
-# 去掉batch维度
-
-pred = pred.squeeze(0).cpu()
-
-
-
-print("prediction shape:")
-print(pred.shape)
-
-
-
-print("real shape:")
-print(y.shape)
-
-
-
-# =====================
-# 三维轨迹
-# =====================
-
-fig = plt.figure()
-
-ax = fig.add_subplot(
-    111,
-    projection="3d"
-)
-
-
-
-# 真实未来轨迹
-
-ax.plot(
-    y[:,0],
-    y[:,1],
-    y[:,2],
-    label="Ground Truth"
-)
-
-
-
-# 预测轨迹
-
-ax.plot(
-    pred[:,0],
-    pred[:,1],
-    pred[:,2],
-    label="Prediction"
-)
-
-
-
-ax.set_xlabel("X")
-
-ax.set_ylabel("Y")
-
-ax.set_zlabel("Z")
-
-
-ax.legend()
-
-
-plt.show()
+# Simple error
+err = torch.norm(pred[:, :3] - future_state[:, :3], dim=1)
+print(f"Mean pos error: {err.mean():.3f} m")
+print(f"Final pos error: {err[-1]:.3f} m")
