@@ -1,4 +1,4 @@
-"""3D trajectory prediction visualization."""
+"""3D 轨迹预测可视化。"""
 import torch
 import numpy as np
 import matplotlib

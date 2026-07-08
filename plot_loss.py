@@ -1,4 +1,4 @@
-"""Plot joint training loss curve."""
+"""绘制联合训练损失曲线。"""
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -23,7 +23,7 @@ ax.set_yscale('log')
 ax.legend(fontsize=11)
 ax.grid(True, alpha=0.3)
 
-# Annotate final values
+# 标注最终值
 ax.annotate(f'Train: {train_loss[-1]:.4f}',
             xy=(len(epochs), train_loss[-1]),
             xytext=(len(epochs)*0.7, train_loss[-1]*1.5),

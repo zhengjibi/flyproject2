@@ -1,17 +1,5 @@
 """
-QuadrotorDataset: sliding-window dataset that returns
-(state_history, action_history, state_future, action_future_encoded)
-
-Matches paper's formulation:
-- State history X_t = [x_{t-H}, ..., x_t]        shape: (H, 9)
-- Action history A_t for each rollout step k:
-  z_{t+k} = Enc_φ([a_{t-H+k}, ..., a_{t+k}])
-  We provide the full action sequence needed: (H+T, 4)
-- Future states x_{t+1}, ..., x_{t+T}             shape: (T, 9)
-
-For training, we additionally need state windows for computing target latents:
-  s_{t+k} = Enc_θ([x_{t-H+k}, ..., x_{t+k}])
-  So we provide full state sequence of length H+T.
+QuadrotorDataset：滑动窗口数据集，用于 JEPA 风格的动力学学习。
 """
 
 import numpy as np
@@ -20,14 +8,7 @@ from torch.utils.data import Dataset
 
 
 class QuadrotorDataset(Dataset):
-    """
-    Sliding-window dataset for JEPA-style dynamics learning.
-
-    Each sample returns:
-        state_full:   (H+T, 9)   states from t-H to t+T-1
-        action_full:  (H+T, 4)   actions from t-H to t+T-1
-        future_state: (T, 9)      future states from t+1 to t+T
-    """
+    """滑动窗口数据集，每个样本返回 state_full、action_full、future_state。"""
 
     def __init__(
         self,
@@ -35,10 +16,10 @@ class QuadrotorDataset(Dataset):
         history_length=10,
         future_length=20,
     ):
-        # data shape: (num_traj, steps, 13) where dims 0-8=state, 9-12=action
+        # data shape: (num_traj, steps, 13)，0-8=状态, 9-12=动作
         raw = np.load(data_path)
-        self.states = raw[:, :, :9]   # (num_traj, steps, 9)
-        self.actions = raw[:, :, 9:]  # (num_traj, steps, 4)
+        self.states = raw[:, :, :9]
+        self.actions = raw[:, :, 9:]
 
         self.history_length = history_length
         self.future_length = future_length
@@ -48,7 +29,7 @@ class QuadrotorDataset(Dataset):
         self._create_samples()
 
     def _create_samples(self):
-        """Create (traj_idx, start_idx) sample index pairs."""
+        """构建 (traj_idx, start_idx) 样本索引对。"""
         num_traj = self.states.shape[0]
         for traj_idx in range(num_traj):
             traj_len = self.states.shape[1]
@@ -64,12 +45,12 @@ class QuadrotorDataset(Dataset):
         H = self.history_length
         T = self.future_length
 
-        # state_full: H+T steps starting from t-H
-        state_full = self.states[traj_idx, start:start + H + T]   # (H+T, 9)
-        # action_full: H+T steps starting from t-H
-        action_full = self.actions[traj_idx, start:start + H + T]  # (H+T, 4)
-        # future_state: T steps from t+1 to t+T
-        future_state = self.states[traj_idx, start + H:start + H + T]  # (T, 9)
+        # state_full: 从 t-H 开始的 H+T 步
+        state_full = self.states[traj_idx, start:start + H + T]
+        # action_full: 从 t-H 开始的 H+T 步
+        action_full = self.actions[traj_idx, start:start + H + T]
+        # future_state: t+1 到 t+T 共 T 步
+        future_state = self.states[traj_idx, start + H:start + H + T]
 
         return (
             torch.tensor(state_full, dtype=torch.float32),

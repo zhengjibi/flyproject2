@@ -1,7 +1,7 @@
-"""Split the combined trajectory data into train/val/test sets (80/10/10)."""
+"""将轨迹数据按 80/10/10 切分为训练/验证/测试集。"""
 import numpy as np
 
-# Load combined data (num_traj, steps, 13)
+# 加载合并数据 (轨迹数, 步数, 13)
 data = np.load("data/trajectory.npy")
 print(f"Original data shape: {data.shape}")
 

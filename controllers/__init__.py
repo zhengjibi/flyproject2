@@ -1,36 +1,14 @@
-"""
-Model Predictive Path Integral (MPPI) Controller.
-
-Paper Section IV-D: Uses the learned SkyJEPA world model for
-sampling-based optimal control via path integral weighting.
-
-MPPI algorithm:
-1. Sample K action sequences from N(μ, Σ)
-2. Roll out each sequence through the learned world model
-3. Compute trajectory cost (tracking error + control effort)
-4. Compute importance weights w_k = exp(-(S_k - min S) / λ)
-5. Update mean action: μ = Σ w_k * a_k / Σ w_k
-6. Execute first action, shift mean, repeat (receding horizon)
-"""
+"""MPPI 控制器，使用 SkyJEPA 世界模型进行采样优化控制。"""
 
 import torch
 import numpy as np
 
 
 class MPPIController:
-    """
-    Model Predictive Path Integral controller using SkyJEPA world model.
+    """基于 SkyJEPA 世界模型的 MPPI 控制器。
 
-    Args:
-        model: Trained SkyJEPA model
-        state_mean, state_std: Normalization statistics
-        horizon: MPC planning horizon (default 20 steps = 1s)
-        num_samples: K, number of action sequence samples (default 200)
-        temperature: λ, temperature for importance weighting (default 1.0)
-        noise_std: σ, exploration noise standard deviation (default 0.5)
-        action_dim: dimension of action space (default 4: f1,f2,f3,f4)
-        state_dim: dimension of state space (default 9)
-        dt: timestep in seconds (default 0.05)
+    MPPI 流程：采样 K 条动作序列 -> 世界模型 rollout -> 计算代价 ->
+    重要性加权 -> 更新均值动作 -> 执行首动作（滚动时域）。
     """
 
     def __init__(
@@ -68,16 +46,16 @@ class MPPIController:
             self.state_mean = torch.zeros(state_dim, device=self.device)
             self.state_std = torch.ones(state_dim, device=self.device)
 
-        # Mean action sequence (initialized to hover thrust)
-        self.action_mean = None  # will be initialized on first control call
+        # 均值动作序列，首次调用 control 时初始化
+        self.action_mean = None
 
-        # Cost history for debugging
+        # 调试用代价历史
         self.cost_history = []
 
     def _init_action_mean(self, batch_size=1):
-        """Initialize mean action sequence to hover thrust."""
-        # Hover: each motor provides mg/4 ≈ 3.19N for 1.3kg quadrotor
-        hover_thrust = 1.3 * 9.81 / 4.0  # ~3.19 N per motor
+        """初始化均值动作序列为悬停推力。"""
+        # 悬停：1.3kg 四旋翼，每个电机约 3.19N
+        hover_thrust = 1.3 * 9.81 / 4.0
         mean = torch.full(
             (batch_size, self.horizon, self.action_dim),
             hover_thrust,
@@ -86,169 +64,119 @@ class MPPIController:
         return mean
 
     def _sample_actions(self, mean, std):
-        """
-        Sample K action sequences around mean.
-
-        Args:
-            mean: (batch, horizon, action_dim) current mean sequence
-            std: scalar noise standard deviation
-
-        Returns:
-            actions: (K, batch, horizon, action_dim) sampled sequences
-        """
+        """在均值附近采样 K 条动作序列。"""
         K = self.num_samples
         noise = torch.randn(K, *mean.shape, device=self.device) * std
         actions = mean.unsqueeze(0) + noise
-        # Clamp actions to physically meaningful range [0, 20]
+        # 截断到合理范围 [0, 20]
         actions = torch.clamp(actions, 0.0, 20.0)
         return actions
 
     def _rollout(self, state_history, action_history, action_seq):
-        """
-        Roll out the world model with a given action sequence.
-
-        Args:
-            state_history: (batch, H, state_dim) past states
-            action_history: (batch, H, action_dim) past actions
-            action_seq: (K, batch, horizon, action_dim) future actions to evaluate
-
-        Returns:
-            pred_states: (K, batch, horizon, state_dim) predicted future states
-        """
+        """用给定动作序列在世界模型中 rollout。"""
         K, batch, T, _ = action_seq.shape
         H = state_history.shape[1]
 
-        # Expand history for K samples
+        # 将历史扩展到 K 个采样
         state_history_exp = state_history.unsqueeze(0).expand(K, -1, -1, -1)
         action_history_exp = action_history.unsqueeze(0).expand(K, -1, -1, -1)
 
-        # Merge K and batch dims for model forward
+        # 合并 K 和 batch 维度
         state_history_merged = state_history_exp.reshape(K * batch, H, self.state_dim)
         action_history_merged = action_history_exp.reshape(K * batch, H, self.action_dim)
 
-        # Build full action sequence: history + future
+        # 拼接完整动作序列：历史 + 未来
         action_full_merged = torch.cat([
             action_history_merged,
             action_seq.reshape(K * batch, T, self.action_dim),
         ], dim=1)
 
-        # Build full state sequence: history + dummy future (will be predicted)
+        # 拼接完整状态序列：历史 + 占位未来
         state_full_merged = torch.cat([
             state_history_merged,
             torch.zeros(K * batch, T, self.state_dim, device=self.device),
         ], dim=1)
 
-        # Normalize for model input
+        # 归一化
         state_full_norm = (state_full_merged - self.state_mean) / self.state_std
         action_full_norm = action_full_merged / 10.0
 
-        # Forward through SkyJEPA
+        # SkyJEPA 前向
         with torch.no_grad():
             pred_norm = self.model(state_full_norm, action_full_norm)
             pred = pred_norm * self.state_std + self.state_mean
 
-        # Reshape back to (K, batch, T, state_dim)
         pred_states = pred.reshape(K, batch, T, self.state_dim)
         return pred_states
 
     def _compute_cost(self, states, ref_trajectory, actions, Q, R):
-        """
-        Compute cost for a trajectory rollout.
-
-        S = Σ_t (x_t - x_ref)^T Q (x_t - x_ref) + u_t^T R u_t
-
-        Args:
-            states: (K, batch, T, state_dim) predicted states
-            ref_trajectory: (batch, T, state_dim) desired reference
-            actions: (K, batch, T, action_dim) action sequences
-            Q: (state_dim,) state cost weights
-            R: (action_dim,) action cost weights
-
-        Returns:
-            costs: (K, batch) total cost per sample
-        """
+        """计算轨迹代价: S = Σ_t (x-x_ref)^T Q (x-x_ref) + u^T R u。"""
         K, batch, T, _ = states.shape
 
-        # State tracking error
-        state_error = states - ref_trajectory.unsqueeze(0)  # (K, B, T, S)
-        state_cost = (state_error ** 2) * Q.view(1, 1, 1, -1)  # broadcast
-        state_cost = state_cost.sum(dim=-1).sum(dim=-1)  # (K, B)
+        # 状态跟踪误差
+        state_error = states - ref_trajectory.unsqueeze(0)
+        state_cost = (state_error ** 2) * Q.view(1, 1, 1, -1)
+        state_cost = state_cost.sum(dim=-1).sum(dim=-1)
 
-        # Control effort
+        # 控制代价
         action_cost = (actions ** 2) * R.view(1, 1, 1, -1)
-        action_cost = action_cost.sum(dim=-1).sum(dim=-1)  # (K, B)
+        action_cost = action_cost.sum(dim=-1).sum(dim=-1)
 
         total_cost = state_cost + action_cost
         return total_cost
 
     def control(self, state_history, action_history, ref_trajectory,
                 Q=None, R=None, noise_std=None):
-        """
-        Compute optimal action using MPPI.
-
-        Args:
-            state_history: (batch, H, 9) past state trajectory
-            action_history: (batch, H, 4) past action trajectory
-            ref_trajectory: (batch, T, 9) desired future trajectory
-            Q: state cost diagonal (default: position=10, vel=1, att=0.5)
-            R: action cost diagonal (default: 0.01)
-            noise_std: override exploration noise (default: self.noise_std)
-
-        Returns:
-            optimal_action: (batch, action_dim) action to execute now
-            info: dict with debug information
-        """
+        """MPPI 控制：计算当前最优动作。"""
         batch = state_history.shape[0]
         T = min(self.horizon, ref_trajectory.shape[1])
         std = noise_std if noise_std is not None else self.noise_std
 
-        # Default cost weights
+        # 默认代价权重
         if Q is None:
-            Q = torch.tensor([10.0, 10.0, 10.0,  # position
-                              1.0, 1.0, 1.0,      # velocity
-                              0.5, 0.5, 0.5],     # attitude
+            Q = torch.tensor([10.0, 10.0, 10.0,  # 位置
+                              1.0, 1.0, 1.0,      # 速度
+                              0.5, 0.5, 0.5],     # 姿态
                              device=self.device)
         if R is None:
             R = torch.tensor([0.01, 0.01, 0.01, 0.01], device=self.device)
 
-        # Initialize or update mean action sequence
+        # 初始化或更新均值动作序列
         if self.action_mean is None or self.action_mean.shape[0] != batch:
             self.action_mean = self._init_action_mean(batch)
         else:
-            # Shift mean sequence (receding horizon): drop first action, append copy of last
+            # 滚动时域：丢弃首动作，尾部追加末动作副本
             self.action_mean = torch.cat([
                 self.action_mean[:, 1:, :],
                 self.action_mean[:, -1:, :],
             ], dim=1)
 
-        # Ensure horizon matches
         if self.action_mean.shape[1] != T:
             self.action_mean = self._init_action_mean(batch)
 
-        # 1. Sample K action sequences
+        # 1. 采样 K 条动作序列
         action_samples = self._sample_actions(self.action_mean, std)
 
-        # 2. Roll out each sequence through the world model
+        # 2. 世界模型 rollout
         pred_states = self._rollout(state_history, action_history, action_samples)
 
-        # 3. Compute costs
+        # 3. 计算代价
         ref = ref_trajectory[:, :T, :].to(self.device)
         costs = self._compute_cost(pred_states[:, :, :T, :], ref,
                                     action_samples[:, :, :T, :], Q, R)
 
-        # 4. Compute importance weights
-        min_cost = costs.min(dim=0, keepdim=True)[0]  # (1, B)
-        exp_costs = torch.exp(-(costs - min_cost) / self.temperature)  # (K, B)
-        weights = exp_costs / (exp_costs.sum(dim=0, keepdim=True) + 1e-8)  # (K, B)
+        # 4. 重要性权重
+        min_cost = costs.min(dim=0, keepdim=True)[0]
+        exp_costs = torch.exp(-(costs - min_cost) / self.temperature)
+        weights = exp_costs / (exp_costs.sum(dim=0, keepdim=True) + 1e-8)
 
-        # 5. Update mean action sequence
-        weights_expanded = weights.unsqueeze(-1).unsqueeze(-1)  # (K, B, 1, 1)
-        self.action_mean = (weights_expanded * action_samples).sum(dim=0)  # (B, T, A)
+        # 5. 更新均值动作序列
+        weights_expanded = weights.unsqueeze(-1).unsqueeze(-1)
+        self.action_mean = (weights_expanded * action_samples).sum(dim=0)
 
-        # 6. Extract first action to execute
-        optimal_action = self.action_mean[:, 0, :]  # (B, A)
+        # 6. 取首动作执行
+        optimal_action = self.action_mean[:, 0, :]
 
-        # Store debug info
         self.cost_history.append(min_cost.mean().item())
 
         info = {
@@ -261,20 +189,18 @@ class MPPIController:
         return optimal_action, info
 
     def reset(self):
-        """Reset the controller state (action mean sequence)."""
+        """重置控制器状态。"""
         self.action_mean = None
         self.cost_history = []
 
 
 def test_mppi():
-    """Quick test of MPPI controller with random model."""
+    """用随机模型快速测试 MPPI 控制器。"""
     print("Testing MPPI controller...")
 
-    # Create a dummy model that just outputs the input state as prediction
     class DummyModel(torch.nn.Module):
         def forward(self, state_full, action_full):
             H = 10
-            # Just return last state repeated
             x_last = state_full[:, H-1:H, :9]
             return x_last.repeat(1, 20, 1)
 
@@ -282,16 +208,16 @@ def test_mppi():
     controller = MPPIController(
         dummy,
         horizon=20,
-        num_samples=50,  # smaller for test
+        num_samples=50,
         temperature=0.5,
         noise_std=0.3,
     )
 
-    # Dummy history
+    # 虚构历史数据
     state_hist = torch.zeros(1, 10, 9)
-    action_hist = torch.ones(1, 10, 4) * 3.19  # hover
+    action_hist = torch.ones(1, 10, 4) * 3.19  # 悬停推力
     ref_traj = torch.zeros(1, 20, 9)
-    ref_traj[0, :, 2] = 3.0  # desired altitude
+    ref_traj[0, :, 2] = 3.0  # 目标高度
 
     action, info = controller.control(state_hist, action_hist, ref_traj)
     print(f"  Optimal action: {action}")

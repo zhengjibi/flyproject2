@@ -1,13 +1,5 @@
-"""
-Joint training for SkyJEPA.
-
-Key change from previous two-stage approach:
-- Train encoder + predictor + prober JOINTLY
-- Loss = L_pred (latent) + lambda_prober * L_state (state reconstruction)
-- This ensures latents encode state-relevant information
-- SIGReg still applied for anti-collapse
-- Progressive horizon for stability
-"""
+# SkyJEPA 联合训练脚本
+# 同时训练 encoder + predictor + prober，不用两阶段
 
 import torch
 import torch.nn as nn
@@ -24,23 +16,19 @@ LEARNING_RATE = 3e-4
 WEIGHT_DECAY = 1e-5
 GRAD_CLIP = 1.0
 SIGREG_WEIGHT = 0.01
-PROBER_WEIGHT = 1.0     # state prediction weight (increased!)
+PROBER_WEIGHT = 1.0
 
 INITIAL_HORIZON = 5
 FINAL_HORIZON = 20
-HORIZON_GROWTH_EPOCHS = 50
+HORIZON_GROWTH_EPOCHS = 50  # 前50轮逐步从5步增长到20步
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Device: {device}")
 
 
-# ============================
-# Data with normalization
-# ============================
-
-# Load full training data to compute normalization stats
+# 算归一化参数
 train_raw = np.load("data/train_trajectory.npy")
-states_raw = train_raw[:, :, :9]  # (N, T, 9)
+states_raw = train_raw[:, :, :9]
 state_mean = states_raw.reshape(-1, 9).mean(axis=0)
 state_std = states_raw.reshape(-1, 9).std(axis=0) + 1e-8
 print(f"State mean: {state_mean}")
@@ -50,7 +38,8 @@ np.save("data/state_std.npy", state_std)
 
 
 class NormalizedDataset(QuadrotorDataset):
-    """Dataset that normalizes state features."""
+    """带归一化的数据集"""
+
     def __init__(self, data_path, history_length=10, future_length=20,
                  state_mean=None, state_std=None):
         super().__init__(data_path, history_length, future_length)
@@ -61,8 +50,7 @@ class NormalizedDataset(QuadrotorDataset):
         state_full, action_full, future_state = super().__getitem__(index)
         state_full = (state_full - self.state_mean) / self.state_std
         future_state = (future_state - self.state_mean) / self.state_std
-        # Also normalize actions
-        action_full = action_full / 10.0  # roughly normalize to ~1
+        action_full = action_full / 10.0
         return state_full, action_full, future_state
 
 
@@ -78,41 +66,33 @@ val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False,
 
 print(f"Train: {len(train_dataset)} | Val: {len(val_dataset)}")
 
-
-# ============================
-# Model
-# ============================
-
+# 模型
 model = SkyJEPA(use_physics_prober=False, predictor_hidden_dim=64, prober_hidden_dim=128).to(device)
 model.sigreg_weight = SIGREG_WEIGHT
 print(f"Params: {sum(p.numel() for p in model.parameters()):,}")
 
 
-# ============================
-# Cosine schedule
-# ============================
-
+# Cosine学习率调度（带warmup）
 def cosine_schedule(optimizer, warmup_ratio=0.1, total_steps=1000, base_lr=3e-4):
     warmup_steps = int(total_steps * warmup_ratio)
     min_lr = 1e-5
+
     def lr_lambda(step):
         if step < warmup_steps:
             return step / max(1, warmup_steps)
         progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
         return max(min_lr / base_lr, 0.5 * (1.0 + np.cos(np.pi * progress)))
+
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
 def get_current_horizon(epoch):
+    """当前epoch对应的预测步数"""
     if epoch >= HORIZON_GROWTH_EPOCHS:
         return FINAL_HORIZON
     frac = epoch / HORIZON_GROWTH_EPOCHS
     return INITIAL_HORIZON + int((FINAL_HORIZON - INITIAL_HORIZON) * frac)
 
-
-# ============================
-# Joint Training
-# ============================
 
 print("\n" + "=" * 55)
 print("Joint Training: JEPA + Prober (end-to-end)")
@@ -135,7 +115,6 @@ for epoch in range(EPOCHS):
     H = model.history_len
     T_cur = current_horizon
 
-    # --- Train ---
     model.train()
     epoch_total = 0.0
     epoch_pred = 0.0
@@ -147,23 +126,21 @@ for epoch in range(EPOCHS):
         action_full = action_full.to(device)
         future_state = future_state.to(device)
 
-        # Truncate to current horizon
         sf = state_full[:, :H + T_cur, :]
         af = action_full[:, :H + T_cur, :]
         fs = future_state[:, :T_cur, :]
 
-        # 1. Latent prediction loss (JEPA)
+        # JEPA latent预测loss
         s_pred, s_target, s_t = model.forward_latent(sf, af)
         pred_loss = torch.mean((s_pred - s_target) ** 2)
 
-        # 2. SIGReg
+        # SIGReg 防止latent坍塌
         sigreg_loss = (model.sigreg(s_pred) + model.sigreg(s_t.unsqueeze(1))) * 0.5
 
-        # 3. State prediction loss (prober, gradients flow to encoder!)
+        # 状态重建loss（prober输出，梯度会回传到encoder）
         pred_states = model.prober(s_pred)
         state_loss = torch.mean((pred_states - fs) ** 2)
 
-        # Combined loss
         total_loss = pred_loss + SIGREG_WEIGHT * sigreg_loss + PROBER_WEIGHT * state_loss
 
         optimizer.zero_grad()
@@ -181,7 +158,7 @@ for epoch in range(EPOCHS):
     avg_total = epoch_total / n
     train_losses.append(avg_total)
 
-    # --- Validation ---
+    # 验证
     model.eval()
     val_total = 0.0
     with torch.no_grad():
@@ -207,9 +184,7 @@ for epoch in range(EPOCHS):
 
 model.future_len = FINAL_HORIZON
 
-# Save
 torch.save(model.state_dict(), "skyjepa_model.pth")
-# Also save normalization params for inference
 np.save("loss_history.npy", np.array(train_losses))
 np.save("val_loss_history.npy", np.array(val_losses))
 

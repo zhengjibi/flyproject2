@@ -1,7 +1,4 @@
-"""
-State prediction error visualization.
-Combined plot showing position, velocity, and attitude errors over horizon.
-"""
+"""状态预测误差总览：位置、速度、姿态误差随预测步数变化。"""
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -28,7 +25,7 @@ ax.set_title('SkyJEPA State Prediction Error\nPosition, Velocity & Attitude over
 ax.legend(fontsize=11)
 ax.grid(True, alpha=0.3)
 
-# Annotation
+# 标注最终值
 ax.annotate(f'Final: {pos_error[-1]:.2f}m',
             xy=(19, pos_error[-1]), xytext=(14, pos_error[-1] * 1.5),
             arrowprops=dict(arrowstyle='->', color='#2196F3'),

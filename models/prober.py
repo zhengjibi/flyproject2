@@ -1,7 +1,5 @@
 """
-Physics-Inspired Prober with Differentiable Kinematic Integration (DKI).
-
-Paper Section IV-C.
+物理启发的 Prober + 可微运动学积分 (DKI)：潜变量映射为残差加速度，再积分得到状态轨迹。
 """
 
 import numpy as np
@@ -10,7 +8,7 @@ import torch.nn as nn
 
 
 class PhysicsProber(nn.Module):
-    """Physics-inspired prober: latent -> residual accelerations."""
+    """物理启发 Prober：潜变量 → 残差加速度。"""
 
     def __init__(self, latent_dim=24, hidden_dim=64):
         super().__init__()
@@ -24,7 +22,7 @@ class PhysicsProber(nn.Module):
 
     def forward(self, z):
         residuals = self.network(z)
-        # Residual acceleration bounds: ±2.0 m/s² / rad/s²
+        # 残差加速度限幅 ±2.0 m/s² / rad/s²
         residuals = torch.tanh(residuals) * 2.0
         delta_acc_trans = residuals[..., :3]
         delta_acc_rot = residuals[..., 3:6]
@@ -32,6 +30,7 @@ class PhysicsProber(nn.Module):
 
 
 def skew_symmetric(v):
+    """从三维向量构造反对称矩阵。"""
     *batch_dims, _ = v.shape
     zero = torch.zeros(*batch_dims, device=v.device)
     M = torch.stack([
@@ -43,6 +42,7 @@ def skew_symmetric(v):
 
 
 def so3_exp(omega_dt):
+    """SO(3) 指数映射，小角度时直接返回单位矩阵。"""
     theta = torch.norm(omega_dt, dim=-1, keepdim=True)
     small = theta < 1e-8
     theta_safe = torch.where(small, torch.ones_like(theta), theta)
@@ -58,6 +58,7 @@ def so3_exp(omega_dt):
 
 
 def compute_nominal_dynamics(state, motor_forces, params):
+    """计算标称动力学：平动加速度、转动加速度和当前旋转矩阵。"""
     mass = params['mass']
     J = params['J']
     l_arm = params['l']
@@ -107,6 +108,7 @@ def compute_nominal_dynamics(state, motor_forces, params):
 
 
 def dki_integrate(x0, motor_forces_seq, delta_acc_trans, delta_acc_rot, params, dt=0.05):
+    """DKI 积分：标称动力学 + 残差加速度 → T 步状态轨迹。"""
     batch, T = motor_forces_seq.shape[:2]
     device = x0.device
 
@@ -145,7 +147,7 @@ def dki_integrate(x0, motor_forces_seq, delta_acc_trans, delta_acc_rot, params, 
 
     states = torch.stack(state_list, dim=1)
 
-    # NaN safety: replace NaN with zero (will produce large loss → optimizer avoids)
+    # NaN 安全处理
     if torch.isnan(states).any():
         states = torch.nan_to_num(states, nan=0.0, posinf=100.0, neginf=-100.0)
 
@@ -153,7 +155,7 @@ def dki_integrate(x0, motor_forces_seq, delta_acc_trans, delta_acc_rot, params, 
 
 
 class SimpleProber(nn.Module):
-    """Simple MLP prober: latent -> state (baseline)."""
+    """简单 MLP Prober：潜变量 → 状态（基线方案）。"""
 
     def __init__(self, latent_dim=24, hidden_dim=64, state_dim=9):
         super().__init__()
