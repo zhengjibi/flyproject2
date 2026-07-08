@@ -451,8 +451,8 @@ if __name__ == "__main__":
     print("SkyJEPA Dataset Generation")
     print("=" * 50)
 
-    num_traj = 500
-    num_domains = 30
+    num_traj = 2000
+    num_domains = 100
 
     states, actions = generate_dataset(
         num_trajectories=num_traj,

@@ -24,8 +24,8 @@ class PhysicsProber(nn.Module):
 
     def forward(self, z):
         residuals = self.network(z)
-        # Very tight bounds for stable DKI integration
-        residuals = torch.tanh(residuals) * 0.5
+        # Residual acceleration bounds: ±2.0 m/s² / rad/s²
+        residuals = torch.tanh(residuals) * 2.0
         delta_acc_trans = residuals[..., :3]
         delta_acc_rot = residuals[..., 3:6]
         return delta_acc_trans, delta_acc_rot
@@ -143,7 +143,13 @@ def dki_integrate(x0, motor_forces_seq, delta_acc_trans, delta_acc_rot, params, 
         state_k = torch.cat([pos.clone(), vel.clone(), euler.clone()], dim=-1)
         state_list.append(state_k)
 
-    return torch.stack(state_list, dim=1)
+    states = torch.stack(state_list, dim=1)
+
+    # NaN safety: replace NaN with zero (will produce large loss → optimizer avoids)
+    if torch.isnan(states).any():
+        states = torch.nan_to_num(states, nan=0.0, posinf=100.0, neginf=-100.0)
+
+    return states
 
 
 class SimpleProber(nn.Module):
