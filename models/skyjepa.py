@@ -47,6 +47,8 @@ class SkyJEPA(nn.Module):
         history_len=10,
         future_len=20,
         use_physics_prober=True,
+        predictor_hidden_dim=24,
+        prober_hidden_dim=64,
     ):
         super().__init__()
 
@@ -75,20 +77,20 @@ class SkyJEPA(nn.Module):
         # --- Latent dynamics predictor (recursive autoregressive) ---
         self.predictor = GRUPredictor(
             latent_dim=latent_dim,
-            hidden_dim=24,
+            hidden_dim=predictor_hidden_dim,
         )
 
         # --- Prober (latent → state) ---
         if use_physics_prober:
             self.prober = PhysicsProber(
                 latent_dim=latent_dim,
-                hidden_dim=64,
+                hidden_dim=prober_hidden_dim,
             )
         else:
             from models.prober import SimpleProber
             self.prober = SimpleProber(
                 latent_dim=latent_dim,
-                hidden_dim=64,
+                hidden_dim=prober_hidden_dim,
                 state_dim=state_dim,
             )
 

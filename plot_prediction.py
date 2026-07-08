@@ -15,7 +15,7 @@ state_std = np.load("data/state_std.npy")
 dataset = QuadrotorDataset("data/test_trajectory.npy")
 state_full, action_full, future_state = dataset[0]
 
-model = SkyJEPA(use_physics_prober=False).to(device)
+model = SkyJEPA(use_physics_prober=False, predictor_hidden_dim=64, prober_hidden_dim=128).to(device)
 model.load_state_dict(torch.load("skyjepa_model.pth", map_location=device,
                                   weights_only=True))
 model.eval()

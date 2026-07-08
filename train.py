@@ -19,7 +19,7 @@ from models.skyjepa import SkyJEPA
 
 
 BATCH_SIZE = 256
-EPOCHS = 80
+EPOCHS = 120
 LEARNING_RATE = 3e-4
 WEIGHT_DECAY = 1e-5
 GRAD_CLIP = 1.0
@@ -28,7 +28,7 @@ PROBER_WEIGHT = 1.0     # state prediction weight (increased!)
 
 INITIAL_HORIZON = 5
 FINAL_HORIZON = 20
-HORIZON_GROWTH_EPOCHS = 40
+HORIZON_GROWTH_EPOCHS = 50
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Device: {device}")
@@ -83,7 +83,7 @@ print(f"Train: {len(train_dataset)} | Val: {len(val_dataset)}")
 # Model
 # ============================
 
-model = SkyJEPA(use_physics_prober=False).to(device)
+model = SkyJEPA(use_physics_prober=False, predictor_hidden_dim=64, prober_hidden_dim=128).to(device)
 model.sigreg_weight = SIGREG_WEIGHT
 print(f"Params: {sum(p.numel() for p in model.parameters()):,}")
 
